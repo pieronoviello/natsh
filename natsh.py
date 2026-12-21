@@ -6,7 +6,7 @@ Say it. Run it.
 Supports multiple AI providers: Gemini, OpenAI, Claude
 """
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 
 import copy
 import json
@@ -54,7 +54,8 @@ DEFAULT_CONFIG = {
     "max_history": 100,
     "aliases": {},
     "dangerous_commands": ["del", "erase", "rmdir", "rd", "rm", "format", "diskpart", "shutdown", "restart", "taskkill",
-                           "reg delete", "Remove-Item", "Stop-Process", "Stop-Computer", "Restart-Computer",
+                           "reg delete", "Remove-Item", "Remove-ItemProperty", "Clear-Content", "Clear-RecycleBin",
+                           "Clear-Disk", "Format-Volume", "Stop-Process", "Stop-Computer", "Restart-Computer",
                            "git reset --hard", "git clean"]
 }
 
@@ -100,6 +101,10 @@ def load_config():
     for provider, model in config["model"].items():
         if model in RETIRED_MODELS:
             config["model"][provider] = DEFAULT_CONFIG["model"][provider]
+    # A list saved by an older version keeps its own entries and gains the ones added since
+    saved_dangerous = config["dangerous_commands"]
+    if isinstance(saved_dangerous, list):
+        saved_dangerous += [d for d in DEFAULT_CONFIG["dangerous_commands"] if d not in saved_dangerous]
     return config
 
 def save_config():

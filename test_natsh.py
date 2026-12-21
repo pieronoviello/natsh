@@ -14,15 +14,20 @@ assert natsh.DEFAULT_CONFIG["model"]["gemini"] == default
 
 # a saved config with a retired model moves to the new default, a chosen one stays
 natsh.CONFIG_FILE.parent.mkdir(parents=True)
-natsh.CONFIG_FILE.write_text(json.dumps({"model": {"claude": "claude-3-haiku-20240307", "openai": "mine"}}))
+natsh.CONFIG_FILE.write_text(json.dumps({"model": {"claude": "claude-3-haiku-20240307", "openai": "mine"},
+                                         "dangerous_commands": ["del", "rmdir", "mytool"]}))
 natsh.load_config()
 assert natsh.config["model"]["claude"] == natsh.DEFAULT_CONFIG["model"]["claude"]
 assert natsh.config["model"]["openai"] == "mine"
 
+# a list saved by an older version keeps its own entries and gains the ones added since
+assert natsh.is_dangerous_command("mytool x") and natsh.is_dangerous_command("taskkill /im a.exe")
+
 for command in ("del a.txt", "dir && del a.txt", "rm -rf x", "powershell Remove-Item -Recurse x", "taskkill /im a.exe",
-                "reg delete HKCU\\x", "git reset --hard"):
+                "reg delete HKCU\\x", "git reset --hard", "powershell Format-Volume -DriveLetter D"):
     assert natsh.is_dangerous_command(command), command
-for command in ("dir", "echo delta", "git log --format=%h", "copy a.txt models", "git status"):
+for command in ("dir", "echo delta", "git log --format=%h", "copy a.txt models", "git status",
+                "powershell Get-Process | Format-Table"):
     assert not natsh.is_dangerous_command(command), command
 
 natsh.shutil.which = lambda name: name in {"git", "gh", "kubectl", "go", "find", "change"} or None
