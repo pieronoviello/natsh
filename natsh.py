@@ -6,13 +6,16 @@ Say it. Run it.
 Supports multiple AI providers: Gemini, OpenAI, Claude
 """
 
-VERSION = "1.4.3"
+VERSION = "1.5.0"
 
-import os
-import sys
-import subprocess
-import platform
+import copy
 import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -43,15 +46,28 @@ ENV_FILE = NATSH_DIR / ".env"
 DEFAULT_CONFIG = {
     "provider": "gemini",
     "model": {
-        "gemini": "gemini-2.5-flash",
-        "openai": "gpt-4o-mini",
-        "claude": "claude-3-haiku-20240307"
+        "gemini": "gemini-3.5-flash-lite",
+        "openai": "gpt-6-luna",
+        "claude": "claude-haiku-5-5"
     },
     "safe_mode": True,
     "max_history": 100,
     "aliases": {},
-    "dangerous_commands": ["del", "rmdir", "rd", "format", "rm", "rm -rf", "shutdown", "restart"]
+    "dangerous_commands": ["del", "erase", "rmdir", "rd", "rm", "format", "diskpart", "shutdown", "restart", "taskkill",
+                           "reg delete", "Remove-Item", "Stop-Process", "Stop-Computer", "Restart-Computer",
+                           "git reset --hard", "git clean"]
 }
+
+# Old defaults, retired by their providers: a saved config that still has them moves to the new default
+RETIRED_MODELS = {"gemini-2.5-flash", "gpt-4o-mini", "claude-3-haiku-20240307"}
+
+# Used to tell "git status" from "open the last log"
+FILLER_WORDS = {"to", "the", "a", "an", "my", "all", "me", "this", "that", "please", "can", "could", "would",
+                "should", "what", "how"}
+VERBS = {"show", "list", "create", "make", "delete", "remove", "open", "go", "navigate", "switch", "change", "find",
+         "search", "get"}
+ENGLISH_PROGRAMS = {"go", "find", "sort", "where", "more", "print", "replace", "compact", "convert", "expand", "help",
+                    "label", "make", "recover", "write", "change", "query", "reset"}
 
 # Global state
 config = {}
@@ -71,16 +87,19 @@ def load_config():
             with open(CONFIG_FILE) as f:
                 saved_config = json.load(f)
                 # Deep merge for nested dicts
-                config = DEFAULT_CONFIG.copy()
+                config = copy.deepcopy(DEFAULT_CONFIG)
                 for key, value in saved_config.items():
                     if key in config and isinstance(config[key], dict) and isinstance(value, dict):
                         config[key] = {**config[key], **value}
                     else:
                         config[key] = value
         except (json.JSONDecodeError, IOError):
-            config = DEFAULT_CONFIG.copy()
+            config = copy.deepcopy(DEFAULT_CONFIG)
     else:
-        config = DEFAULT_CONFIG.copy()
+        config = copy.deepcopy(DEFAULT_CONFIG)
+    for provider, model in config["model"].items():
+        if model in RETIRED_MODELS:
+            config["model"][provider] = DEFAULT_CONFIG["model"][provider]
     return config
 
 def save_config():
@@ -143,13 +162,12 @@ def save_history():
     with open(HISTORY_FILE, "w") as f:
         json.dump(command_history[-max_hist:], f, indent=2)
 
-def add_to_history(user_input: str, command: str, output: str = "", executed: bool = True):
+def add_to_history(user_input: str, command: str, executed: bool = True):
     """Add command to history"""
     entry = {
         "timestamp": datetime.now().isoformat(),
         "input": user_input,
         "command": command,
-        "output": output[:500] if output else "",
         "executed": executed,
         "cwd": os.getcwd()
     }
@@ -181,12 +199,7 @@ def format_context_history() -> str:
     lines = []
     for i, entry in enumerate(entries, 1):
         cmd = entry.get("command", "")
-        output = entry.get("output", "")
         lines.append(f"{i}. > {cmd}")
-        if output:
-            output_lines = output.strip().split('\n')[:2]
-            for line in output_lines:
-                lines.append(f"   {line}")
     return "\n".join(lines)
 
 # ============== Package Management ==============
@@ -272,7 +285,7 @@ class GeminiProvider(AIProvider):
         super().__init__(api_key)
         from google import genai
         self.client = genai.Client(api_key=api_key)
-        self.model = config.get("model", {}).get("gemini", "gemini-2.5-flash")
+        self.model = config["model"]["gemini"]
 
     def get_command(self, prompt: str) -> str:
         response = self.client.models.generate_content(
@@ -287,13 +300,13 @@ class OpenAIProvider(AIProvider):
         super().__init__(api_key)
         from openai import OpenAI
         self.client = OpenAI(api_key=api_key)
-        self.model = config.get("model", {}).get("openai", "gpt-4o-mini")
+        self.model = config["model"]["openai"]
 
     def get_command(self, prompt: str) -> str:
         response = self.client.chat.completions.create(
             model=self.model,
             messages=[{"role": "user", "content": prompt}],
-            max_tokens=200
+            max_completion_tokens=2000  # reasoning counts too
         )
         return response.choices[0].message.content.strip()
 
@@ -303,15 +316,15 @@ class ClaudeProvider(AIProvider):
         super().__init__(api_key)
         from anthropic import Anthropic
         self.client = Anthropic(api_key=api_key)
-        self.model = config.get("model", {}).get("claude", "claude-3-haiku-20240307")
+        self.model = config["model"]["claude"]
 
     def get_command(self, prompt: str) -> str:
         response = self.client.messages.create(
             model=self.model,
-            max_tokens=200,
+            max_tokens=2000,  # thinking counts too
             messages=[{"role": "user", "content": prompt}]
         )
-        return response.content[0].text.strip()
+        return "".join(b.text for b in response.content if b.type == "text").strip()
 
 def get_provider_key_name(provider: str) -> str:
     """Get environment variable name for provider API key"""
@@ -430,8 +443,6 @@ Explain what it does and any important flags/options."""
 
 def clean_command(response: str) -> str:
     """Clean up AI response to extract just the command using JSON parsing"""
-    import re
-
     if not response:
         return response
 
@@ -521,14 +532,14 @@ def is_natural_language(text: str) -> bool:
     text_lower = text.lower().strip()
     words = text_lower.split()
 
-    # Common natural language words that indicate it's not a shell command
-    natural_indicators = ["to", "the", "a", "an", "my", "all", "me", "this", "that",
-                          "please", "can", "could", "would", "should", "what", "how",
-                          "show", "list", "create", "make", "delete", "remove", "open",
-                          "go", "navigate", "switch", "change", "find", "search", "get"]
+    if len(words) >= 2 and words[1] in FILLER_WORDS:
+        return True
 
-    # If second word is a natural language indicator, it's likely natural language
-    if len(words) >= 2 and words[1] in natural_indicators:
+    # An installed program (git, gh, cargo...) is a shell command, unless its name is also an English verb
+    if words and words[0] not in ENGLISH_PROGRAMS and shutil.which(words[0]):
+        return False
+
+    if len(words) >= 2 and words[1] in VERBS:
         return True
 
     if IS_WINDOWS:
@@ -563,12 +574,7 @@ def is_dangerous_command(command: str) -> bool:
         return False
 
     dangerous = config.get("dangerous_commands", DEFAULT_CONFIG["dangerous_commands"])
-    cmd_lower = command.lower().strip()
-
-    for d in dangerous:
-        if cmd_lower.startswith(d.lower()) or f" {d.lower()}" in cmd_lower:
-            return True
-    return False
+    return any(re.search(rf"(?<![\w-]){re.escape(d)}(?![\w-])", command, re.IGNORECASE) for d in dangerous)
 
 # ============== Help & UI ==============
 
@@ -653,10 +659,26 @@ def resolve_alias(text: str) -> str:
 
 # ============== Command Execution ==============
 
-def run_command(command: str) -> tuple:
-    """Execute a shell command and return stdout, stderr"""
-    result = subprocess.run(command, shell=True, capture_output=True, text=True)
-    return result.stdout, result.stderr
+def run_command(command: str):
+    """Run a command attached to this terminal, so output streams and interactive programs work"""
+    subprocess.run(command, shell=True)
+
+def cd_target(text: str):
+    """Folder a plain `cd` (or `D:`) points to, None for any other command"""
+    text = text.strip()
+    if IS_WINDOWS and re.fullmatch(r"[A-Za-z]:", text):
+        return text + "\\"
+    if text.lower() == "cd":
+        return str(HOME)
+    match = re.fullmatch(r"cd(?:\s+/d)?(?:\s+|(?=[.\\/]))([^&|<>]+)", text, re.IGNORECASE)
+    return match.group(1).strip().strip('"') if match else None
+
+def change_dir(path: str):
+    """Change the current folder"""
+    try:
+        os.chdir(os.path.expanduser(os.path.expandvars(path)))
+    except OSError as e:
+        print(f"cd: {e}")
 
 def get_install_paths():
     """Get installation paths based on OS"""
@@ -707,18 +729,9 @@ def main():
                 continue
 
             # === Handle CD command ===
-            if user_input.lower().startswith("cd "):
-                path = user_input[3:].strip()
-                if IS_WINDOWS:
-                    path = os.path.expandvars(path)
-                path = os.path.expanduser(path)
-                try:
-                    os.chdir(path)
-                except Exception as e:
-                    print(f"cd: {e}")
-                continue
-            elif user_input.lower() == "cd":
-                os.chdir(str(HOME))
+            target = cd_target(user_input)
+            if target:
+                change_dir(target)
                 continue
 
             # === Exit commands ===
@@ -773,9 +786,9 @@ def main():
                     print("\nUsage: !model <model-name>")
                     print("       !model default        # reset to default")
                     print("\nExamples:")
-                    print("  !model gpt-4o              # for OpenAI")
-                    print("  !model claude-sonnet-4-20250514  # for Claude")
-                    print("  !model gemini-2.0-flash    # for Gemini")
+                    print("  !model gpt-6-luna          # for OpenAI")
+                    print("  !model claude-sonnet-5-5   # for Claude")
+                    print("  !model gemini-3.5-flash-lite  # for Gemini")
                     continue
                 new_model = parts[1].strip()
                 # Handle "default" keyword
@@ -821,7 +834,6 @@ def main():
                 print("\033[33m[..] Checking for updates...\033[0m")
                 try:
                     import urllib.request
-                    import re
                     import base64
                     # Use GitHub API (no cache) instead of raw.githubusercontent.com
                     api_url = "https://api.github.com/repos/pieronoviello/natsh/contents/natsh.py"
@@ -872,7 +884,6 @@ del "%~f0"
                         print("\033[32mUninstalling... (closes in 2 seconds)\033[0m")
                         sys.exit(0)
                     else:
-                        import shutil
                         if install_dir.exists():
                             shutil.rmtree(install_dir)
                         for bin_path in bin_paths:
@@ -896,11 +907,8 @@ del "%~f0"
                 cmd = user_input[1:]
                 if not cmd:
                     continue
-                stdout, stderr = run_command(cmd)
-                print(stdout, end="")
-                if stderr:
-                    print(stderr, end="")
-                add_to_history(user_input, cmd, stdout + stderr)
+                run_command(cmd)
+                add_to_history(user_input, cmd)
                 continue
 
             # === Check for alias ===
@@ -908,11 +916,8 @@ del "%~f0"
 
             # === Direct shell command ===
             if not is_natural_language(user_input):
-                stdout, stderr = run_command(user_input)
-                print(stdout, end="")
-                if stderr:
-                    print(stderr, end="")
-                add_to_history(user_input, user_input, stdout + stderr)
+                run_command(user_input)
+                add_to_history(user_input, user_input)
                 continue
 
             # === AI Translation ===
@@ -932,33 +937,21 @@ del "%~f0"
             if is_dangerous_command(command):
                 confirm = input(f"\033[31m[!] {command}\033[0m \033[33m(dangerous) [y/N]\033[0m ")
                 if confirm.lower() != "y":
-                    add_to_history(user_input, command, "", executed=False)
+                    add_to_history(user_input, command, executed=False)
                     continue
             else:
                 confirm = input(f"\033[33m-> {command}\033[0m [Enter/n] ")
                 if confirm.lower() in ["n", "no"]:
-                    add_to_history(user_input, command, "", executed=False)
+                    add_to_history(user_input, command, executed=False)
                     continue
 
             # Execute command
-            if command.lower().startswith("cd "):
-                path = command[3:].strip()
-                if IS_WINDOWS:
-                    path = os.path.expandvars(path)
-                path = os.path.expanduser(path)
-                try:
-                    os.chdir(path)
-                    add_to_history(user_input, command, f"Changed to {path}")
-                except Exception as e:
-                    print(f"cd: {e}")
+            target = cd_target(command)
+            if target:
+                change_dir(target)
             else:
-                print("\033[90m[..] running...\033[0m", end="", flush=True)
-                stdout, stderr = run_command(command)
-                print("\r\033[K", end="")  # Clear the running message
-                print(stdout, end="")
-                if stderr:
-                    print(stderr, end="")
-                add_to_history(user_input, command, stdout + stderr)
+                run_command(command)
+            add_to_history(user_input, command)
 
         except EOFError:
             print("\n\033[90mGoodbye!\033[0m")

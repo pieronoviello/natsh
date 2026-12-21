@@ -27,8 +27,8 @@ Downloads > open notepad
 
 - **Natural Language to Commands**: Just describe what you want to do
 - **Multi-AI Provider**: Switch between Gemini (free), OpenAI, or Claude
-- **Model Selection**: Use any model (gpt-5.2, claude-sonnet-4, gemini-2.0-flash, etc.)
-- **Safe Mode**: Asks confirmation for dangerous commands (del, rmdir, etc.)
+- **Model Selection**: Use any model your provider offers
+- **Safe Mode**: Shows every AI command before running it, and wants an explicit `y` for dangerous ones (del, rmdir, etc.)
 - **Command History**: Persistent history across sessions (100 commands)
 - **Explain Mode**: Use `?command` to understand what a command does
 - **Aliases**: Create shortcuts for frequent commands
@@ -72,7 +72,7 @@ natsh
 | `!help` | Show help |
 | `!api [provider]` | Set API key for provider |
 | `!provider <name>` | Switch AI provider (gemini/openai/claude) |
-| `!model <name>` | Switch AI model (e.g., gpt-4o, gpt-5.2, claude-sonnet-4-20250514) |
+| `!model <name>` | Switch AI model (e.g., gpt-6-luna, claude-sonnet-5-5) |
 | `!history [n]` | Show last n commands (default: 20) |
 | `!config` | Show configuration |
 | `!alias name=cmd` | Create alias |
@@ -109,9 +109,9 @@ ll                          # Uses alias -> dir /w
 
 | Provider | Default Model | Cost | Get API Key |
 |----------|---------------|------|-------------|
-| **Gemini** (default) | gemini-2.5-flash | Free (with limits) | [aistudio.google.com](https://aistudio.google.com/apikey) |
-| **OpenAI** | gpt-4o-mini | ~$0.15/1M tokens | [platform.openai.com](https://platform.openai.com/api-keys) |
-| **Claude** | claude-3-haiku | ~$0.25/1M tokens | [console.anthropic.com](https://console.anthropic.com/settings/keys) |
+| **Gemini** (default) | gemini-3.5-flash-lite | Free (with limits) | [aistudio.google.com](https://aistudio.google.com/apikey) |
+| **OpenAI** | gpt-6-luna | Paid | [platform.openai.com](https://platform.openai.com/api-keys) |
+| **Claude** | claude-haiku-5-5 | Paid | [console.anthropic.com](https://console.anthropic.com/settings/keys) |
 
 ### Switching Providers & Models
 
@@ -121,11 +121,13 @@ ll                          # Uses alias -> dir /w
 !api openai                 # Set API key for specific provider
 
 # Change model (use any valid model name for your provider)
-!model gpt-5.2              # Use GPT-5.2 instead of gpt-4o-mini
-!model gpt-4o               # Use GPT-4o
-!model claude-sonnet-4-20250514  # Use Claude Sonnet 4
-!model gemini-2.0-flash     # Use Gemini 2.0 Flash
+!model claude-sonnet-5-5    # Use a bigger Claude model
+!model default              # Back to the default
 ```
+
+## What the AI provider sees
+
+Your request, the path of the current folder and your last 5 commands. Command output stays on your machine.
 
 ## Configuration
 
@@ -135,9 +137,9 @@ Configuration is stored in `~/.natsh/config.json`:
 {
   "provider": "gemini",
   "model": {
-    "gemini": "gemini-2.5-flash",
-    "openai": "gpt-4o-mini",
-    "claude": "claude-3-haiku-20240307"
+    "gemini": "gemini-3.5-flash-lite",
+    "openai": "gpt-6-luna",
+    "claude": "claude-haiku-5-5"
   },
   "safe_mode": true,
   "max_history": 100,
